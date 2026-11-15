@@ -187,4 +187,5 @@ the same architecture with its refusal direction projected out.
 
 LoRAs, more than one picture to edit at once.
 
-MIT licensed.
+MIT licensed. [THIRD-PARTY.md](THIRD-PARTY.md) credits the projects it was
+written from: stable-diffusion.cpp, diffusers, transformers and ggml.
