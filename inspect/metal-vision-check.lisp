@@ -1,7 +1,7 @@
 ;;;; metal-vision-check.lisp — the Metal vision tower against inspect/ref_vision.py (numpy).
 ;;;;
 ;;;;   python3 -I inspect/ref_vision.py MMPROJ PIXELS.f32 64 64 OUT_DIR GGUF_PY_DIR
-;;;;   EXN_VREF=OUT_DIR sbcl --dynamic-space-size 16384 --non-interactive --load inspect/metal-vision-check.lisp
+;;;;   EXN_VREF=OUT_DIR $LISP --dynamic-space-size 16384 --non-interactive --load inspect/metal-vision-check.lisp
 ;;;;
 ;;;; PIXELS: 64 x 64 x 3 floats in -1 .. 1, raw little-endian (OUT_DIR/pixels.f32).  Prints
 ;;;; each output's largest error relative to its largest value (5e-6 when it was written).

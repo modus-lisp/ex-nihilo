@@ -136,9 +136,24 @@ against plain Lisp.
 
 `bin/ex-nihilo` serves OpenAI's image API on loopback (no authentication):
 
-    bin/ex-nihilo [--port 9940] [--weights /mnt/ollama/exn] [--encoder FILE] [--device 0] [--encoder-device 1|cpu]
+    bin/ex-nihilo [--host H] [--port 9940] [--weights /mnt/ollama/exn] [--encoder FILE] [--device 0] [--encoder-device 1|cpu]
 
-`GET /` is a page to try it from a browser.
+`GET /` is a page to try it from a browser; `bin/ex-nihilo --help` lists the
+options.  It is a Lisp file that runs on `$LISP` (default `sbcl`), starting
+SBCL again with a 16 GB heap (`EXN_HEAP_MB`) for the models.  In a running
+image, `(ex-nihilo:main '("--help"))` is the same command without a process.
+
+### Tests
+
+    bin/test
+
+runs everything that needs no weights and no GPU, in a few seconds: the
+safetensors reader on a file it writes, the request checks, the server's
+routes on 127.0.0.1 with no engine behind them, and the command's usage.
+The GPU checks are run by hand on a machine with one, as their headers say:
+`inspect/metal-kernels-test.lisp` (the Metal kernels against plain Lisp) and
+`inspect/metal-vision-check.lisp` (the vision tower against
+`inspect/ref_vision.py`).
 
 ### The API
 

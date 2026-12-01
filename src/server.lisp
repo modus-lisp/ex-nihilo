@@ -1,5 +1,5 @@
-;;;; server.lisp — OpenAI's image API in front of GENERATE, on illatio's
-;;;; HTTP plumbing (its request reader, RESPOND, the cl-transport listener).
+;;;; server.lisp — OpenAI's image API in front of GENERATE, on cl-transport/http-server
+;;;; and illatio's RESPOND; and the ex-nihilo command, MAIN.
 ;;;;
 ;;;;   GET  /health                 -> {"status":"ok"}
 ;;;;   GET  /v1/models              -> the one model
@@ -203,63 +203,117 @@ $('go').onclick=go; $('p').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlK
           (bad-request (e) (il::respond s "400 Bad Request" (il::error-object (princ-to-string e)))))
         (il::respond s "400 Bad Request" (il::error-object "the body is not a JSON object")))))
 
-(defun handle-connection (s)
-  (handler-case
-      (multiple-value-bind (method path headers body) (il::read-request s)
-        (declare (ignore headers))
-        (let ((path (and path (subseq path 0 (or (position #\? path) (length path))))))
-          (cond
-            ((null method))
-            ((and (string= method "GET") (string= path "/health"))
-             (il::respond s "200 OK" (il::hobj "status" "ok")))
-            ((and (string= method "GET") (string= path "/v1/models"))
-             (il::respond s "200 OK" (il::hobj "object" "list"
-                                               "data" (vector (il::hobj "id" *model-id* "object" "model"
-                                                                        "owned_by" "ex-nihilo")))))
-            ((and (string= method "GET") (string= path "/"))
-             (il::respond s "200 OK" +page+ :type "text/html; charset=utf-8"))
-            ((and (string= method "POST") (member path +images-paths+ :test #'string=))
-             (handle-images s body))
-            (t (il::respond s "404 Not Found"
-                            (il::error-object (format nil "no route for ~A ~A" method path) "not_found"))))))
-    (stream-error () nil)               ; the client went away
-    (error (e)
-      (ignore-errors (il::respond s "500 Internal Server Error"
-                                  (il::error-object (princ-to-string e) "server_error"))))))
+(defun handle-request (request)
+  "Answer REQUEST (a cl-transport.http-server request)."
+  (let* ((s (cl-transport.http-server:request-stream request))
+         (method (cl-transport.http-server:request-method request))
+         (path (cl-transport.http-server:request-path request)))
+    ;; everything below writes the response to S itself
+    (setf (cl-transport.http-server:request-responded-p request) t)
+    (handler-case
+        (cond
+          ((and (string= method "GET") (string= path "/health"))
+           (il::respond s "200 OK" (il::hobj "status" "ok")))
+          ((and (string= method "GET") (string= path "/v1/models"))
+           (il::respond s "200 OK" (il::hobj "object" "list"
+                                             "data" (vector (il::hobj "id" *model-id* "object" "model"
+                                                                      "owned_by" "ex-nihilo")))))
+          ((and (string= method "GET") (string= path "/"))
+           (il::respond s "200 OK" +page+ :type "text/html; charset=utf-8"))
+          ((and (string= method "POST") (member path +images-paths+ :test #'string=))
+           (handle-images s (cl-transport.http-server:request-body-string request)))
+          (t (il::respond s "404 Not Found"
+                          (il::error-object (format nil "no route for ~A ~A" method path) "not_found"))))
+      (stream-error () nil)               ; the client went away
+      (error (e)
+        (ignore-errors (il::respond s "500 Internal Server Error"
+                                    (il::error-object (princ-to-string e) "server_error")))))))
 
 (defun serve (engine &key (host "127.0.0.1") (port 9940))
   "Answer OpenAI image generations with ENGINE on HOST:PORT; returns a
-   function that stops the server.  Loopback by default: there is no
-   authentication in front of it."
+   function that stops the server, and the server (cl-transport/http-server's;
+   PORT 0 binds an ephemeral port, which SERVER-PORT reads back).  Loopback by
+   default: there is no authentication in front of it."
   (setf *engine* engine)
-  (cl-transport:expose (lambda (stream peer) (declare (ignore peer)) (handle-connection stream))
-                       :backend :tcp :host host :port port))
+  (let ((server (cl-transport.http-server:start-server
+                 :host host :port port :name "ex-nihilo"
+                 :handler (lambda (request) (handle-request request) t))))
+    (values (lambda () (cl-transport.http-server:stop-server server))
+            server)))
+
+;;; --- the command ----------------------------------------------------------------
+;;;
+;;; MAIN takes the argument list and RETURNS an exit code; it never quits.  bin/ex-nihilo
+;;; quits with what it returns, and the tests call it in the image -- which is also how a
+;;; Lisp machine with no shell runs it: (ex-nihilo:main '("--help")).
+
+(defun usage (stream)
+  (format stream "usage: ex-nihilo [--host H] [--port P] [--weights DIR] [--encoder FILE]
+                 [--device N] [--encoder-device N|cpu]
+
+Serve OpenAI's image API (POST /v1/images/generations, and a page to try it at /)
+with Qwen-Image-2.1-Turbo, on an NVIDIA GPU (Linux) or Apple silicon (Metal), until
+interrupted.  No authentication: it listens on loopback unless told otherwise.
+
+options:
+  --host H                listen on H (default: 127.0.0.1)
+  --port P                listen on P (default: 9940)
+  --weights DIR           dit-q8_0.gguf, vae.safetensors, te-q8_0.gguf, mmproj-f16.gguf
+                          (default: ~A)
+  --encoder FILE          another Qwen3-VL-8B GGUF in place of DIR's te-q8_0.gguf
+  --device N              the CUDA device for the DiT and decoder (default: 0)
+  --encoder-device N|cpu  where the prompt encoder runs (default: ~A)
+  -h, --help              this text
+
+environment:
+  EXN_HEAP_MB             SBCL's heap for bin/ex-nihilo, in MB (default: 16384)
+  LISP                    the Lisp bin/ex-nihilo runs on (default: sbcl)
+" (namestring *weights*) #+darwin "the GPU" #-darwin 1))
+
+(defun parse-args (args)
+  "ARGS as a plist (:host :port :weights :encoder :device :encoder-device), or a
+   BAD-REQUEST naming what is wrong with them."
+  (let ((host "127.0.0.1") (port 9940) (dir (namestring *weights*)) (encoder nil) (device 0)
+        (encoder-device #+darwin t #-darwin 1))
+    (flet ((int (flag v) (or (ignore-errors (parse-integer v)) (bad "~A wants a number, not ~S" flag v))))
+      (loop while args
+            do (let ((flag (pop args)) (v (pop args)))
+                 (unless (member flag '("--host" "--port" "--weights" "--encoder" "--device" "--encoder-device")
+                                 :test #'string=)
+                   (bad "unknown argument ~S" flag))
+                 (unless v (bad "~A wants a value" flag))
+                 (cond ((string= flag "--host") (setf host v))
+                       ((string= flag "--port") (setf port (int flag v)))
+                       ((string= flag "--weights") (setf dir (uiop:ensure-directory-pathname v)))
+                       ((string= flag "--encoder") (setf encoder v))
+                       ((string= flag "--device") (setf device (int flag v)))
+                       ((string= flag "--encoder-device")
+                        (setf encoder-device (if (string-equal v "cpu") nil (int flag v))))))))
+    (list :host host :port port :weights dir :encoder encoder :device device :encoder-device encoder-device)))
 
 (defun main (args)
-  "bin/ex-nihilo: [--host H] [--port P] [--weights DIR] [--encoder FILE] [--device N] [--encoder-device N|cpu]
-   --encoder replaces DIR's te-q8_0.gguf with another Qwen3-VL-8B GGUF, e.g. a fine-tune."
-  (let ((host "127.0.0.1") (port 9940) (dir (namestring *weights*)) (encoder nil) (device 0) (encoder-device #+darwin t #-darwin 1))
-    (handler-case
-     (loop while args
-          do (let ((flag (pop args)) (v (pop args)))
-               (unless v (error "~A wants a value" flag))
-               (cond ((string= flag "--host") (setf host v))
-                     ((string= flag "--port") (setf port (parse-integer v)))
-                     ((string= flag "--weights") (setf dir (uiop:ensure-directory-pathname v)))
-                     ((string= flag "--encoder")
-                      (unless (probe-file v) (error "--encoder ~A: no such file" v))
-                      (setf encoder v))
-                     ((string= flag "--device") (setf device (parse-integer v)))
-                     ((string= flag "--encoder-device")
-                      (setf encoder-device (if (string-equal v "cpu") nil (parse-integer v))))
-                     (t (error "unknown flag ~A" flag)))))
-      (error (e)
-        (format *error-output* "ex-nihilo: ~A~%usage: bin/ex-nihilo [--host H] [--port 9940] [--weights DIR] [--encoder FILE] [--device N] [--encoder-device N|cpu]~%" e)
-        (uiop:quit 2)))
-    (let ((e (load-engine :dit (namestring (merge-pathnames "dit-q8_0.gguf" dir))
-                          :vae (namestring (merge-pathnames "vae.safetensors" dir))
-                          :encoder (or encoder (namestring (merge-pathnames "te-q8_0.gguf" dir)))
-                          :device device :encoder-device encoder-device)))
-      (serve e :host host :port port)
-      (format *error-output* "ex-nihilo: listening on http://~A:~D/~%" host port)
-      (loop (sleep 3600)))))
+  "bin/ex-nihilo: load the models and serve them until interrupted.  Returns an exit
+   code: 0 for --help, 2 for a bad argument, 1 when the models or the port fail."
+  (when (intersection args '("-h" "--help") :test #'string=)
+    (usage *standard-output*)
+    (return-from main 0))
+  (let ((opts (handler-case (parse-args args)
+                (bad-request (e)
+                  (format *error-output* "ex-nihilo: ~A~%~%" e)
+                  (usage *error-output*)
+                  (return-from main 2)))))
+    (destructuring-bind (&key host port weights encoder device encoder-device) opts
+      (handler-case
+          (progn
+            (when (and encoder (not (probe-file encoder))) (error "--encoder ~A: no such file" encoder))
+            (let ((e (load-engine :dit (namestring (merge-pathnames "dit-q8_0.gguf" weights))
+                                  :vae (namestring (merge-pathnames "vae.safetensors" weights))
+                                  :encoder (or encoder (namestring (merge-pathnames "te-q8_0.gguf" weights)))
+                                  :vision (namestring (merge-pathnames "mmproj-f16.gguf" weights))
+                                  :device device :encoder-device encoder-device)))
+              (serve e :host host :port port)
+              (format *error-output* "ex-nihilo: listening on http://~A:~D/~%" host port)
+              (loop (sleep 3600))))
+        (error (e)
+          (format *error-output* "ex-nihilo: ~A~%" e)
+          1)))))

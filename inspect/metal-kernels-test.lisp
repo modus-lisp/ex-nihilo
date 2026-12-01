@@ -1,7 +1,7 @@
 ;;;; metal-kernels-test.lisp — src/metal/exn.metal's kernels against plain
 ;;;; Lisp, on small random inputs (sizes past a tile, not multiples of one).
 ;;;;
-;;;;   sbcl --dynamic-space-size 8192 --non-interactive --load inspect/metal-kernels-test.lisp
+;;;;   $LISP --dynamic-space-size 8192 --non-interactive --load inspect/metal-kernels-test.lisp
 ;;;;
 ;;;; The attention takes halves, so its reference takes the same halves and
 ;;;; sums in doubles; the bound is half's rounding of P (about 1e-3 of an

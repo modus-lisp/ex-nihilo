@@ -1,0 +1,47 @@
+name: gates
+on: [push, pull_request]
+
+# ONE PLATFORM ON PURPOSE.  The GPU paths (CUDA on Linux, Metal on a Mac) load on their
+# platform but are never run here: a runner has no GPU and no weights.  bin/test is what
+# runs without them -- the safetensors reader, the request checks, the server's routes
+# and the command's usage.  The GPU checks in inspect/ are run by hand.
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    # A hang is a failure, not a 6-hour run.
+    timeout-minutes: 15
+    # The Lisp every step and every bin/ command runs on.
+    env:
+      LISP: sbcl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ex-nihilo
+          submodules: recursive
+
+      # ex-nihilo is one repo in a workspace of them, and the suite looks for siblings
+      # beside it.  The list is the TRANSITIVE set — when it goes stale the failure is
+      # "Component X not found", which reads like a broken build rather than a missing
+      # line here.
+      - name: Sibling checkouts
+        run: |
+          for repo in illatio json-simple png-pure pigment scribe brotli-pure stencil gesso webp-pure reel cram cl-transport; do
+            git clone --depth 1 -q https://github.com/modus-lisp/$repo.git "$repo"
+          done
+
+      - name: Install SBCL
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sbcl
+
+      # NO QUICKLISP STEP: every dependency, transitively, is a sibling above or an SBCL
+      # contrib.  If a third-party library ever joins the .asd files, copy the retried
+      # Quicklisp step from cl-nostr's gates.yml -- on a developer's machine ~/.sbclrc has
+      # already loaded quicklisp, so the suite would pass everywhere except here.
+
+      - name: Tests
+        working-directory: ex-nihilo
+        run: bin/test
+
+      # The command a person types, started the way they start it.
+      - name: Command
+        working-directory: ex-nihilo
+        run: bin/ex-nihilo --help
